@@ -1,0 +1,43 @@
+name: Tự duyệt thẻ CSVC
+
+on:
+  schedule:
+    - cron: '4-59/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duyet
+  cancel-in-progress: false
+
+jobs:
+  duyet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Lấy trạng thái lần trước
+        uses: actions/cache/restore@v4
+        with:
+          path: .duyet
+          key: duyet-${{ github.run_id }}
+          restore-keys: duyet-
+      - name: Duyệt thẻ
+        run: node scripts/duyet.js
+        env:
+          LARK_APP_ID: ${{ secrets.LARK_APP_ID }}
+          LARK_APP_SECRET: ${{ secrets.LARK_APP_SECRET }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          DUYET_CFG: ${{ secrets.DUYET_CFG }}
+          SEED_REFRESH_TOKEN: ${{ secrets.SEED_REFRESH_TOKEN }}
+      - name: Lưu trạng thái
+        if: always() && hashFiles('.duyet/state.enc') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .duyet
+          key: duyet-${{ github.run_id }}

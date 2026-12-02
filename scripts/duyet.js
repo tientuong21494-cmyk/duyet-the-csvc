@@ -1,0 +1,128 @@
+// Tự duyệt thẻ "Chờ duyệt" trong Base báo hỏng CSVC theo luật (không dùng AI).
+// Đạt luật → "Duyệt_Team nội bộ" + hỏi NV CSVC ai sửa. Chỉ có video → nhắn SM đăng ảnh. Thiếu thông tin → báo Tường.
+// Env: LARK_APP_ID, LARK_APP_SECRET, STATE_KEY, DUYET_CFG (JSON), tùy chọn SEED_REFRESH_TOKEN (lần đầu), DRY=1.
+// Không in nội dung thẻ ra log (repo công khai).
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const LARK = 'https://open.larksuite.com/open-apis';
+const DIR = path.join(__dirname, '..', '.duyet'), STATE = path.join(DIR, 'state.enc');
+const DRY = process.env.DRY === '1';
+const env = k => { const v = process.env[k]; if (!v) throw new Error('Thiếu biến ' + k); return v; };
+const CFG = JSON.parse(env('DUYET_CFG')); // gồm mã Base thẻ (the.app, the.table), người nhận, bảng lưu tin – để trong secret
+const APP = CFG.the.app, TBL = CFG.the.table;
+
+// ---------- trạng thái (refresh token + thẻ đã xử lý), mã hóa ----------
+const key = () => crypto.createHash('sha256').update(env('STATE_KEY')).digest();
+function loadState() {
+  if (!fs.existsSync(STATE)) return {};
+  const j = JSON.parse(fs.readFileSync(STATE, 'utf8')), d = crypto.createDecipheriv('aes-256-gcm', key(), Buffer.from(j.iv, 'base64'));
+  d.setAuthTag(Buffer.from(j.tag, 'base64'));
+  return JSON.parse(Buffer.concat([d.update(Buffer.from(j.ct, 'base64')), d.final()]).toString());
+}
+function saveState(s) {
+  if (DRY) return;
+  fs.mkdirSync(DIR, { recursive: true });
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key(), iv);
+  const ct = Buffer.concat([c.update(JSON.stringify(s)), c.final()]);
+  fs.writeFileSync(STATE, JSON.stringify({ iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), ct: ct.toString('base64') }));
+}
+
+async function post(url, body, tok) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: JSON.stringify(body) });
+  return r.json();
+}
+async function call(tok, p, opt = {}) {
+  const r = await fetch(LARK + p, { ...opt, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json; charset=utf-8' } });
+  const j = await r.json(); if (j.code) throw new Error(p.split('?')[0] + ' → ' + j.code + ' ' + j.msg); return j.data;
+}
+
+// ---------- luật kiểm tra ----------
+const txt = v => v == null ? '' : Array.isArray(v) ? v.map(txt).join('') : typeof v === 'object' ? (v.value !== undefined ? txt(v.value) : v.text || v.name || '') : String(v);
+const BAT_BUOC = ['Salon', 'Nhóm thiết bị', 'Tên thiết bị', 'Tầng', 'Khu vực', 'Mô tả sơ bộ', '(A) Mức độ ảnh hưởng'];
+function moTaThat(s) { // bỏ phần mẫu của form, còn lại phải có nội dung
+  return String(s || '').normalize('NFC').replace(/\(bắt buộc\)/gi, ' ').replace(/số lượng|đơn vị|yêu cầu của sm/gi, ' ')
+    .replace(/[-:.,()\s\d]+/g, ' ').trim();
+}
+function kiemTra(f) {
+  const thieu = BAT_BUOC.filter(k => !txt(f[k]).trim());
+  const mt = moTaThat(txt(f['Mô tả chi tiết']));
+  if (mt.replace(/\s/g, '').length < 3) thieu.push('Mô tả chi tiết (chỉ có mẫu, chưa ghi yêu cầu)');
+  const tep = f['Ảnh chụp thiết bị lỗi'] || [];
+  const anh = tep.filter(a => /^image\//.test(a.type || '')), vid = tep.filter(a => /^video\//.test(a.type || ''));
+  if (!anh.length && vid.length) return { kq: 'video' };
+  if (!anh.length) thieu.push('Ảnh thiết bị lỗi');
+  return thieu.length ? { kq: 'thieu', thieu } : { kq: 'dat' };
+}
+
+(async () => {
+  const S = loadState(); S.da = S.da || {};
+  // token người dùng (Base thuộc tổ chức ngoài → chỉ user token đọc/ghi được)
+  const app = await post(LARK + '/auth/v3/app_access_token/internal', { app_id: env('LARK_APP_ID'), app_secret: env('LARK_APP_SECRET') });
+  let U = process.env.USER_TOKEN; // chỉ dùng khi thử ở máy (không xoay vòng refresh token)
+  if (!U) {
+    const rt = S.refresh_token || process.env.SEED_REFRESH_TOKEN; // seed chỉ dùng lần đầu
+    if (!rt) throw new Error('Chưa có refresh token – đặt SEED_REFRESH_TOKEN');
+    const j = await post(LARK + '/authen/v1/oidc/refresh_access_token', { grant_type: 'refresh_token', refresh_token: rt }, app.app_access_token);
+    if (j.code) throw new Error('Làm mới token: ' + j.code + ' ' + j.msg);
+    S.refresh_token = j.data.refresh_token; saveState(S);
+    U = j.data.access_token;
+  }
+  const tt = await post(LARK + '/auth/v3/tenant_access_token/internal', { app_id: env('LARK_APP_ID'), app_secret: env('LARK_APP_SECRET') });
+  const T = tt.tenant_access_token;
+
+  async function nhan(to, text, ma) {
+    if (DRY) { console.log('[DRY] nhắn', (CFG.people[to] || {}).ten || 'SM', '|', ma); return true; }
+    let loi = '';
+    try { await call(T, '/im/v1/messages?receive_id_type=open_id', { method: 'POST', body: JSON.stringify({ receive_id: to, msg_type: 'text', content: JSON.stringify({ text }) }) }); }
+    catch (e) { loi = e.message; }
+    if (CFG.log) { try { await call(T, `/bitable/v1/apps/${CFG.log.app}/tables/${CFG.log.table}/records`, { method: 'POST', body: JSON.stringify({ fields: { 'Nội dung': text, 'Thời gian': Date.now(), 'Người nhận': (CFG.people[to] || {}).ten || to, 'Mã sự cố': ma, 'Kết quả': loi ? 'Lỗi: ' + loi : 'Đã gửi' } }) }); } catch (e) { console.log('Không lưu được tin:', e.message); } }
+    if (loi) console.log('Lỗi gửi tin:', loi.slice(0, 120));
+    return !loi;
+  }
+
+  const items = [];
+  let pt = '';
+  do {
+    const d = await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records/search?page_size=100${pt ? '&page_token=' + pt : ''}`, { method: 'POST', body: JSON.stringify({ filter: { conjunction: 'and', conditions: [{ field_name: 'Trạng thái duyệt', operator: 'is', value: ['Chờ duyệt'] }] } }) });
+    items.push(...(d.items || [])); pt = d.has_more ? d.page_token : '';
+  } while (pt);
+
+  const hoiNV = {}, baoToi = [];
+  let nDuyet = 0, nVideo = 0, nThieu = 0;
+  for (const it of items) {
+    const f = it.fields, id = it.record_id, ma = txt(f['Mã phiếu']);
+    const ck = kiemTra(f), nv = (f['Nhân viên CSVC'] && (f['Nhân viên CSVC'].value || f['Nhân viên CSVC'])) || [], nvId = nv[0] && nv[0].id;
+    const sm = (f['SM'] && (f['SM'].value || f['SM'])) || [], smId = sm[0] && sm[0].id;
+    const dong = `${ma} – ${txt(f['Salon'])} – ${txt(f['Nhóm thiết bị'])}/${txt(f['Tên thiết bị'])} – ${txt(f['Khu vực'])}, ${txt(f['Tầng'])}: ${moTaThat(txt(f['Mô tả chi tiết'])).slice(0, 80)}`;
+    if (ck.kq === 'dat') {
+      if (!DRY) await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records/${id}`, { method: 'PUT', body: JSON.stringify({ fields: { 'Trạng thái duyệt': 'Duyệt_Team nội bộ' } }) });
+      nDuyet++; S.da[id] = { kq: 'duyet', t: Date.now() };
+      if (nvId) (hoiNV[nvId] = hoiNV[nvId] || []).push(dong); else baoToi.push(dong + ' (thẻ chưa có NV CSVC)');
+    } else if (ck.kq === 'video') {
+      nVideo++;
+      if (S.da[id] && S.da[id].kq === 'video') continue; // đã nhắn rồi, chờ SM bổ sung ảnh
+      const text = `Chào bạn, thẻ CSVC ${dong} đang đính kèm video ở mục "Ảnh chụp thiết bị lỗi". Bạn chụp và đăng giúp ảnh (không dùng video) vào thẻ để CSVC duyệt nhé. Cảm ơn bạn!`;
+      const ok = smId ? await nhan(smId, text, ma) : false;
+      S.da[id] = { kq: 'video', t: Date.now() };
+      if (!ok) baoToi.push(dong + ' – chỉ có video, KHÔNG nhắn được SM (cần thêm SM vào phạm vi dùng app)');
+    } else {
+      nThieu++;
+      const k = 'thieu:' + ck.thieu.join(',');
+      if (S.da[id] && S.da[id].kq === k) continue;
+      S.da[id] = { kq: k, t: Date.now() };
+      baoToi.push(dong + ' – thiếu: ' + ck.thieu.join(', '));
+    }
+  }
+  for (const nvId in hoiNV) {
+    const p = CFG.people[nvId] || { xung: 'ban' }, em = p.xung === 'em';
+    const ds = hoiNV[nvId].map(x => '- ' + x).join('\n');
+    const text = em
+      ? `Em ơi, anh vừa duyệt nội bộ ${hoiNV[nvId].length} thẻ:\n${ds}\nEm cho anh biết thẻ nào em tự sửa, thẻ nào thuê thợ ngoài, phương án và chi phí dự kiến nhé.`
+      : `Chào bạn, mình vừa duyệt nội bộ ${hoiNV[nvId].length} thẻ:\n${ds}\nBạn cho mình biết thẻ nào bạn tự sửa, thẻ nào thuê thợ ngoài, phương án và chi phí dự kiến nhé.`;
+    await nhan(nvId, text, hoiNV[nvId].map(x => x.split(' – ')[0]).join(', '));
+  }
+  if (baoToi.length && CFG.owner) await nhan(CFG.owner, 'Thẻ chưa tự duyệt được, cần anh xem:\n' + baoToi.map(x => '- ' + x).join('\n'), '');
+  // dọn thẻ đã xử lý quá 60 ngày
+  for (const id in S.da) if (Date.now() - S.da[id].t > 60 * 864e5) delete S.da[id];
+  saveState(S);
+  console.log(`Xong: chờ duyệt ${items.length} | đã duyệt ${nDuyet} | chỉ có video ${nVideo} | thiếu thông tin ${nThieu}`);
+})().catch(e => { console.error('LỖI', e.message); process.exit(1); });
