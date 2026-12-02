@@ -1,0 +1,43 @@
+name: Nhịp chạy tự động
+
+# Lịch (schedule) của GitHub không kích hoạt cho repo này, nên workflow này làm "đồng hồ":
+# - Mỗi 10 phút (phút 4, 14, 24...) gọi "Tự duyệt thẻ CSVC".
+# - Chạy ~5 tiếng rồi tự gọi lại chính nó để nối chuỗi.
+# Nếu chuỗi bị đứt: vào tab Actions → "Nhịp chạy tự động" → Run workflow.
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: '19 */6 * * *'   # dự phòng, nếu sau này lịch GitHub hoạt động
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: nhip
+  cancel-in-progress: false
+
+jobs:
+  nhip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Gọi duyệt thẻ mỗi 10 phút
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          ket_thuc=$(( $(date +%s) + 300*60 ))
+          goi() { gh workflow run "$1" --repo "$REPO" && echo "$(TZ=Asia/Ho_Chi_Minh date '+%H:%M') gọi $1" || echo "LỖI gọi $1"; }
+          while [ "$(date +%s)" -lt "$ket_thuc" ]; do
+            phut=$((10#$(date -u +%M)))
+            if [ $((phut % 10)) -eq 4 ]; then goi duyet.yml; fi
+            sleep $(( 60 - 10#$(date -u +%S) ))
+          done
+      - name: Nối chuỗi – gọi lại chính nó
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run nhip.yml --repo "${{ github.repository }}"
