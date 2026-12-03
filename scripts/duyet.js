@@ -1,5 +1,5 @@
 // Tự duyệt thẻ "Chờ duyệt" trong Base báo hỏng CSVC theo luật (không dùng AI).
-// Đạt luật → "Duyệt_Team nội bộ" + hỏi NV CSVC ai sửa. Chỉ có video → nhắn SM đăng ảnh. Thiếu thông tin → báo Tường.
+// Đạt luật → "Duyệt_Team nội bộ" + hỏi NV CSVC ai sửa. Chỉ có video → Không duyệt + nhắn SM lên lại thẻ có ảnh. Thiếu thông tin → báo Tường.
 // Env: LARK_APP_ID, LARK_APP_SECRET, STATE_KEY, DUYET_CFG (JSON), tùy chọn SEED_REFRESH_TOKEN (lần đầu), DRY=1.
 // Không in nội dung thẻ ra log (repo công khai).
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
@@ -99,11 +99,11 @@ function kiemTra(f) {
       if (nvId) (hoiNV[nvId] = hoiNV[nvId] || []).push(dong); else baoToi.push(dong + ' (thẻ chưa có NV CSVC)');
     } else if (ck.kq === 'video') {
       nVideo++;
-      if (S.da[id] && S.da[id].kq === 'video') continue; // đã nhắn rồi, chờ SM bổ sung ảnh
-      const text = `Chào bạn, thẻ CSVC ${dong} đang đính kèm video ở mục "Ảnh chụp thiết bị lỗi". Bạn chụp và đăng giúp ảnh (không dùng video) vào thẻ để CSVC duyệt nhé. Cảm ơn bạn!`;
+      if (!DRY) await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records/${id}`, { method: 'PUT', body: JSON.stringify({ fields: { 'Trạng thái duyệt': 'Không duyệt' } }) });
+      const text = `Chào bạn, thẻ CSVC ${dong} chỉ đính kèm video ở mục "Ảnh chụp thiết bị lỗi" nên CSVC chuyển sang KHÔNG DUYỆT. Bạn lên lại thẻ mới, đính kèm ẢNH chụp thiết bị lỗi (không dùng video) để CSVC duyệt và xử lý nhé. Cảm ơn bạn!`;
       const ok = smId ? await nhan(smId, text, ma) : false;
       S.da[id] = { kq: 'video', t: Date.now() };
-      if (!ok) baoToi.push(dong + ' – chỉ có video, KHÔNG nhắn được SM (cần thêm SM vào phạm vi dùng app)');
+      if (!ok) baoToi.push(dong + ' – chỉ có video, đã KHÔNG DUYỆT nhưng KHÔNG nhắn được SM (cần thêm SM vào phạm vi dùng app)');
     } else {
       nThieu++;
       const k = 'thieu:' + ck.thieu.join(',');
