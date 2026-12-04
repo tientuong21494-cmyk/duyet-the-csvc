@@ -81,7 +81,18 @@ function kiemTra(f) {
       if (!o) throw new Error('Lên thẻ hộ: không có lựa chọn phù hợp ở trường "' + f.field_name + '"');
       fields[f.field_name] = o.name;
     }
-    if (!DRY) { const d = await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records`, { method: 'POST', body: JSON.stringify({ fields }) }); console.log('Đã lên thẻ hộ:', d.record && d.record.record_id ? 'ok' : '?'); }
+    if (!DRY) {
+      // tạo thẻ với các trường chữ trước, rồi ghi từng ô chọn riêng → ô nào Base không nhận thì bỏ qua và báo tên trường (không in giá trị)
+      const R = `/bitable/v1/apps/${APP}/tables/${TBL}/records`, loai = {}; (fl.items || []).forEach(f => { loai[f.field_name] = f.type; });
+      const dau = {}, sau = [];
+      for (const k of Object.keys(fields)) if (loai[k] === 3) sau.push(k); else dau[k] = fields[k];
+      const d = await call(U, R, { method: 'POST', body: JSON.stringify({ fields: dau }) }), rid = d.record && d.record.record_id;
+      console.log('Lên thẻ hộ: đã tạo bản ghi', rid);
+      for (const k of sau) {
+        try { await call(U, R + '/' + rid, { method: 'PUT', body: JSON.stringify({ fields: { [k]: fields[k] } }) }); console.log('  ghi', k, ': ok'); }
+        catch (e) { console.log('  ghi', k, ': LỖI', String(e.message).replace(/\/apps\/[^/]+/, '/apps/…').split('→').pop().trim()); }
+      }
+    }
   }
 
   async function nhan(to, text, ma) {
@@ -140,4 +151,4 @@ function kiemTra(f) {
   for (const id in S.da) if (Date.now() - S.da[id].t > 60 * 864e5) delete S.da[id];
   saveState(S);
   console.log(`Xong: chờ duyệt ${items.length} | đã duyệt ${nDuyet} | chỉ có video ${nVideo} | thiếu thông tin ${nThieu}`);
-})().catch(e => { console.error('LỖI', e.message); process.exit(1); });
+})().catch(e => { console.error('LỖI', String(e.message).replace(/\/apps\/[^/]+/g, '/apps/…').replace(/\/tables\/[^/]+/g, '/tables/…')); process.exit(1); });
