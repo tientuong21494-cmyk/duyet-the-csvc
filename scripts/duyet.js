@@ -70,7 +70,17 @@ function kiemTra(f) {
   const T = tt.tenant_access_token;
   // lên thẻ hộ (Tường yêu cầu qua Claude, đồng ý 04/12/2026): tạo bản ghi với các trường trong LEN_THE; không in nội dung ra log
   if (process.env.LEN_THE && process.env.LEN_THE.trim()) {
-    const fields = JSON.parse(process.env.LEN_THE);
+    const fields = JSON.parse(process.env.LEN_THE), N = s => String(s).normalize('NFC').trim().toLowerCase();
+    // khớp giá trị ô chọn với đúng tên lựa chọn trong Base (khác dạng Unicode / khoảng trắng → Base báo SingleSelectFieldConvFail)
+    const fl = await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/fields?page_size=100`);
+    for (const k of Object.keys(fields)) if (!(fl.items || []).some(f => f.field_name === k)) {
+      const f = (fl.items || []).find(x => N(x.field_name) === N(k)); if (!f) throw new Error('Lên thẻ hộ: không có trường "' + k + '"'); fields[f.field_name] = fields[k]; delete fields[k];
+    }
+    for (const f of fl.items || []) if (f.type === 3 && fields[f.field_name] !== undefined) {
+      const o = ((f.property || {}).options || []).find(x => N(x.name) === N(fields[f.field_name]));
+      if (!o) throw new Error('Lên thẻ hộ: không có lựa chọn phù hợp ở trường "' + f.field_name + '"');
+      fields[f.field_name] = o.name;
+    }
     if (!DRY) { const d = await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records`, { method: 'POST', body: JSON.stringify({ fields }) }); console.log('Đã lên thẻ hộ:', d.record && d.record.record_id ? 'ok' : '?'); }
   }
 
