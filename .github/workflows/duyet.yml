@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '4-59/10 * * * *'
   workflow_dispatch:
+    inputs:
+      len_the:
+        description: "Lên thẻ hộ: JSON các trường của thẻ (để trống = chỉ duyệt)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ jobs:
           STATE_KEY: ${{ secrets.STATE_KEY }}
           DUYET_CFG: ${{ secrets.DUYET_CFG }}
           SEED_REFRESH_TOKEN: ${{ secrets.SEED_REFRESH_TOKEN }}
+          LEN_THE: ${{ inputs.len_the }}
       - name: Lưu trạng thái
         if: always() && hashFiles('.duyet/state.enc') != ''
         uses: actions/cache/save@v4

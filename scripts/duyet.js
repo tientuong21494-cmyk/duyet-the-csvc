@@ -68,6 +68,11 @@ function kiemTra(f) {
   }
   const tt = await post(LARK + '/auth/v3/tenant_access_token/internal', { app_id: env('LARK_APP_ID'), app_secret: env('LARK_APP_SECRET') });
   const T = tt.tenant_access_token;
+  // lên thẻ hộ (Tường yêu cầu qua Claude, đồng ý 04/12/2026): tạo bản ghi với các trường trong LEN_THE; không in nội dung ra log
+  if (process.env.LEN_THE && process.env.LEN_THE.trim()) {
+    const fields = JSON.parse(process.env.LEN_THE);
+    if (!DRY) { const d = await call(U, `/bitable/v1/apps/${APP}/tables/${TBL}/records`, { method: 'POST', body: JSON.stringify({ fields }) }); console.log('Đã lên thẻ hộ:', d.record && d.record.record_id ? 'ok' : '?'); }
+  }
 
   async function nhan(to, text, ma) {
     if (DRY) { console.log('[DRY] nhắn', (CFG.people[to] || {}).ten || 'SM', '|', ma); return true; }
