@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: duyet
@@ -47,3 +48,10 @@ jobs:
         with:
           path: .duyet
           key: duyet-${{ github.run_id }}
+      - name: Giữ nhịp – nếu chuỗi 10 phút bị đứt thì bật lại
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh run list --repo "${{ github.repository }}" --workflow nhip.yml --status in_progress --json databaseId -q 'length' || echo 1)
+          if [ "$n" = "0" ]; then gh workflow run nhip.yml --repo "${{ github.repository }}" && echo "Nhịp bị đứt → đã bật lại"; else echo "Nhịp đang chạy"; fi
